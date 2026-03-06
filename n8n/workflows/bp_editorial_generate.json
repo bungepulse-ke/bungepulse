@@ -1,0 +1,167 @@
+{
+  "name": "bp_editorial_generate",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "editorial-trigger",
+        "options": {}
+      },
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "bp-editorial"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM {{ $json.body.entity_table }} WHERE id = {{ $json.body.entity_id }} AND parliament_number = 13",
+        "options": {}
+      },
+      "name": "Get Source Entity",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const entity = $input.first().json;\nconst triggerType = $node['Webhook Trigger'].json.body.trigger_type;\nconst dimension = $node['Webhook Trigger'].json.body.dimension;\n\nconst prompt = `You are a parliamentary oversight journalist for BungePulse NSI, writing evidence-based editorial analysis on the 13th Kenyan Parliament.\n\nContext:\n- Trigger: ${triggerType}\n- Dimension: ${dimension}\n- Entity Type: ${$node['Webhook Trigger'].json.body.entity_table}\n- Entity Data: ${JSON.stringify(entity).substring(0, 2000)}\n\nWrite a compelling editorial article that:\n1. Provides context and significance\n2. Identifies patterns and implications for oversight\n3. Cites specific evidence from parliamentary records\n4. Maintains non-partisan, evidence-based analysis\n5. Includes 3-5 key takeaways\n\nReturn valid JSON only:\n{\n  \"title\": \"Compelling headline (10-15 words)\",\n  \"summary\": \"2-3 sentence summary\",\n  \"body\": \"Full editorial content (800-1200 words, markdown format)\",\n  \"key_points\": [\"Point 1\", \"Point 2\", \"Point 3\"],\n  \"evidence_citations\": [{\"source\": \"...\", \"reference\": \"...\"}],\n  \"evidence_strength\": \"strong|moderate|developing\"\n}`;\n\nreturn [{\n  json: {\n    prompt: prompt,\n    trigger_type: triggerType,\n    dimension: dimension,\n    entity_id: entity.id,\n    entity_type: $node['Webhook Trigger'].json.body.entity_table\n  }\n}];"
+      },
+      "name": "Build Editorial Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "url": "https://api.anthropic.com/v1/messages",
+        "options": {
+          "timeout": 180000,
+          "retry": {
+            "maxRetries": 3
+          }
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "={{ $env.AI_MODEL }}"
+            },
+            {
+              "name": "max_tokens",
+              "value": "4096"
+            },
+            {
+              "name": "temperature",
+              "value": "0.4"
+            },
+            {
+              "name": "messages",
+              "value": "=[{\"role\": \"user\", \"content\": \"{{ $json.prompt }}\"}]"
+            }
+          ]
+        }
+      },
+      "name": "Generate Editorial",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [850, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "2",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const response = $input.first().json;\nconst aiContent = response.content[0].text;\nconst parsed = JSON.parse(aiContent);\n\nconst promptData = $node['Build Editorial Prompt'].json;\nconst slug = `${promptData.dimension}-${Date.now()}`;\n\nreturn [{\n  json: {\n    slug: slug,\n    title: parsed.title,\n    summary: parsed.summary,\n    body: parsed.body,\n    key_points: JSON.stringify(parsed.key_points),\n    parliament_number: 13,\n    dimension: promptData.dimension,\n    trigger_type: promptData.trigger_type,\n    trigger_reference: `${promptData.entity_type}:${promptData.entity_id}`,\n    source_entities: JSON.stringify([{\n      type: promptData.entity_type,\n      id: promptData.entity_id\n    }]),\n    evidence_citations: JSON.stringify(parsed.evidence_citations),\n    evidence_strength: parsed.evidence_strength,\n    visibility: 'public',\n    status: 'published',\n    ai_model: $env.AI_MODEL,\n    published_at: new Date().toISOString(),\n    created_at: new Date().toISOString(),\n    updated_at: new Date().toISOString()\n  }\n}];"
+      },
+      "name": "Parse Editorial",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "editorials",
+        "columns": "slug,title,summary,body,key_points,parliament_number,dimension,trigger_type,trigger_reference,source_entities,evidence_citations,evidence_strength,visibility,status,ai_model,published_at,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Save Editorial",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_ALERT_DISPATCH }}",
+        "options": {},
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "alert_type",
+              "value": "editorial_published"
+            },
+            {
+              "name": "title",
+              "value": "New Editorial: {{ $node['Parse Editorial'].json.title }}"
+            },
+            {
+              "name": "summary",
+              "value": "={{ $node['Parse Editorial'].json.summary }}"
+            },
+            {
+              "name": "dimension",
+              "value": "={{ $node['Parse Editorial'].json.dimension }}"
+            }
+          ]
+        }
+      },
+      "name": "Create Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1450, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{"node": "Get Source Entity", "type": "main", "index": 0}]]
+    },
+    "Get Source Entity": {
+      "main": [[{"node": "Build Editorial Prompt", "type": "main", "index": 0}]]
+    },
+    "Build Editorial Prompt": {
+      "main": [[{"node": "Generate Editorial", "type": "main", "index": 0}]]
+    },
+    "Generate Editorial": {
+      "main": [[{"node": "Parse Editorial", "type": "main", "index": 0}]]
+    },
+    "Parse Editorial": {
+      "main": [[{"node": "Save Editorial", "type": "main", "index": 0}]]
+    },
+    "Save Editorial": {
+      "main": [[{"node": "Create Alert", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

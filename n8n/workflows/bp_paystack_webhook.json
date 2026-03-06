@@ -1,0 +1,95 @@
+{
+  "name": "bp_paystack_webhook",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "paystack",
+        "options": {}
+      },
+      "name": "Paystack Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "bp-paystack"
+    },
+    {
+      "parameters": {
+        "functionCode": "const secret = $env.PAYSTACK_WEBHOOK_SECRET;\nconst signature = $input.first().headers['x-paystack-signature'];\nconst body = JSON.stringify($input.first().body);\n\nconst crypto = require('crypto');\nconst hash = crypto.createHmac('sha512', secret).update(body).digest('hex');\n\nif (hash !== signature) {\n  throw new Error('Invalid signature');\n}\n\nreturn $input.all();"
+      },
+      "name": "Verify HMAC",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.body.event }}",
+              "operation": "equals",
+              "value2": "subscription.create"
+            }
+          ]
+        }
+      },
+      "name": "Subscription Create",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE users SET paystack_subscription_code = '{{ $json.body.data.subscription_code }}', plan_expires_at = DATE_ADD(NOW(), INTERVAL 30 DAY), updated_at = NOW() WHERE email = '{{ $json.body.data.customer.email }}'",
+        "options": {}
+      },
+      "name": "Update Subscription",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [850, 200],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "security_events",
+        "columns": "event_type,severity,source,description,context,workflow_name,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Log Event",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1050, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Paystack Webhook": {
+      "main": [[{"node": "Verify HMAC", "type": "main", "index": 0}]]
+    },
+    "Verify HMAC": {
+      "main": [[{"node": "Subscription Create", "type": "main", "index": 0}]]
+    },
+    "Subscription Create": {
+      "main": [[{"node": "Update Subscription", "type": "main", "index": 0}]]
+    },
+    "Update Subscription": {
+      "main": [[{"node": "Log Event", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

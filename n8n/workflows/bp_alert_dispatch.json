@@ -1,0 +1,271 @@
+{
+  "name": "bp_alert_dispatch",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alert-dispatch",
+        "options": {}
+      },
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "bp-alert-dispatch"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT u.id, u.name, u.email, u.phone, u.whatsapp_number, u.telegram_chat_id, u.alert_email, u.alert_whatsapp, u.alert_telegram, u.alert_sms, u.locale FROM users u INNER JOIN alert_user au ON u.id = au.user_id WHERE au.alert_id = {{ $json.body.alert_id }} AND u.deleted_at IS NULL",
+        "options": {}
+      },
+      "name": "Get Alert Recipients",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Loop Recipients",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.alert_email }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "Email Enabled",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 200]
+    },
+    {
+      "parameters": {
+        "fromEmail": "alerts@bungepulse.ke",
+        "toEmail": "={{ $json.email }}",
+        "subject": "={{ $node['Webhook Trigger'].json.body.title }}",
+        "text": "={{ $node['Webhook Trigger'].json.body.summary }}",
+        "options": {}
+      },
+      "name": "Send Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1050, 100],
+      "credentials": {
+        "smtp": {
+          "id": "3",
+          "name": "SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "notification_logs",
+        "columns": "user_id,alert_id,channel,status,recipient,content_preview,sent_at,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Log Email Sent",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1250, 100],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.alert_whatsapp }}",
+              "value2": true
+            }
+          ],
+          "string": [
+            {
+              "value1": "={{ $json.whatsapp_number }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "name": "WhatsApp Enabled",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/{{ $env.TWILIO_SID }}/Messages.json",
+        "options": {
+          "retry": {
+            "maxRetries": 3
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "form",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "From",
+              "value": "={{ $env.TWILIO_WHATSAPP_FROM }}"
+            },
+            {
+              "name": "To",
+              "value": "whatsapp:={{ $json.whatsapp_number }}"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $node['Webhook Trigger'].json.body.title }}\n\n={{ $node['Webhook Trigger'].json.body.summary }}"
+            }
+          ]
+        }
+      },
+      "name": "Send WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1050, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "4",
+          "name": "Twilio Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "notification_logs",
+        "columns": "user_id,alert_id,channel,status,recipient,content_preview,external_message_id,sent_at,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Log WhatsApp Sent",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.alert_telegram }}",
+              "value2": true
+            }
+          ],
+          "string": [
+            {
+              "value1": "={{ $json.telegram_chat_id }}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "name": "Telegram Enabled",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 600]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $node['Webhook Trigger'].json.body.title }}\n\n={{ $node['Webhook Trigger'].json.body.summary }}",
+        "additionalFields": {}
+      },
+      "name": "Send Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [1050, 500],
+      "credentials": {
+        "telegramApi": {
+          "id": "5",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "notification_logs",
+        "columns": "user_id,alert_id,channel,status,recipient,content_preview,sent_at,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Log Telegram Sent",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1250, 500],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{"node": "Get Alert Recipients", "type": "main", "index": 0}]]
+    },
+    "Get Alert Recipients": {
+      "main": [[{"node": "Loop Recipients", "type": "main", "index": 0}]]
+    },
+    "Loop Recipients": {
+      "main": [
+        [
+          {"node": "Email Enabled", "type": "main", "index": 0},
+          {"node": "WhatsApp Enabled", "type": "main", "index": 0},
+          {"node": "Telegram Enabled", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Email Enabled": {
+      "main": [[{"node": "Send Email", "type": "main", "index": 0}]]
+    },
+    "Send Email": {
+      "main": [[{"node": "Log Email Sent", "type": "main", "index": 0}]]
+    },
+    "WhatsApp Enabled": {
+      "main": [[{"node": "Send WhatsApp", "type": "main", "index": 0}]]
+    },
+    "Send WhatsApp": {
+      "main": [[{"node": "Log WhatsApp Sent", "type": "main", "index": 0}]]
+    },
+    "Telegram Enabled": {
+      "main": [[{"node": "Send Telegram", "type": "main", "index": 0}]]
+    },
+    "Send Telegram": {
+      "main": [[{"node": "Log Telegram Sent", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

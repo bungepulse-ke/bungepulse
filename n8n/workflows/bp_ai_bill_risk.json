@@ -1,0 +1,209 @@
+{
+  "name": "bp_ai_bill_risk",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bill-risk-assess",
+        "options": {}
+      },
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "bp-bill-risk"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT b.*, mp.name as sponsor_name FROM bills b LEFT JOIN mps mp ON b.sponsor_mp_id = mp.id WHERE b.id = {{ $json.body.bill_id }} AND b.parliament_number = 13",
+        "options": {}
+      },
+      "name": "Get Bill Data",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const bill = $input.first().json;\nconst dimensions = [\n  'security_defense', 'governance_accountability', 'judiciary_justice',\n  'public_finance', 'devolution_counties', 'health', 'education',\n  'agriculture_food', 'infrastructure_energy', 'environment_climate'\n];\n\nconst prompt = `You are a Kenyan parliamentary oversight analyst for the 13th Parliament.\n\nAnalyze the following bill for national security, governance, and oversight risks:\n\nBill Number: ${bill.bill_number}\nTitle: ${bill.title}\nSponsor: ${bill.sponsor_name} (${bill.sponsor_type})\nStatus: ${bill.status}\nSummary: ${bill.summary || 'N/A'}\nFull Text: ${bill.full_text ? bill.full_text.substring(0, 3000) : 'N/A'}\n\nProvide:\n1. Risk Level (low, medium, high, critical)\n2. Summary (2-3 sentences)\n3. Risk Factors (array of specific concerns)\n4. Key Findings (array of 3-5 bullet points)\n5. Affected Dimensions (select from: ${dimensions.join(', ')})\n6. Evidence Citations (reference specific bill sections)\n7. Recommendations (3-5 actionable oversight recommendations)\n\nReturn valid JSON only with this structure:\n{\n  \"risk_level\": \"medium\",\n  \"summary\": \"...\",\n  \"risk_factors\": [...],\n  \"key_findings\": [...],\n  \"affected_dimensions\": [...],\n  \"evidence_citations\": [...],\n  \"recommendations\": [...]\n}`;\n\nreturn [{\n  json: {\n    bill_id: bill.id,\n    bill_slug: bill.slug,\n    prompt: prompt,\n    bill_title: bill.title\n  }\n}];"
+      },
+      "name": "Build AI Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "url": "https://api.anthropic.com/v1/messages",
+        "options": {
+          "timeout": 120000,
+          "retry": {
+            "maxRetries": 3,
+            "retryOnStatusCodes": [429, 500, 502, 503, 504]
+          }
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "={{ $env.AI_MODEL }}"
+            },
+            {
+              "name": "max_tokens",
+              "value": "={{ $env.AI_MAX_TOKENS }}"
+            },
+            {
+              "name": "temperature",
+              "value": "={{ $env.AI_TEMPERATURE }}"
+            },
+            {
+              "name": "messages",
+              "value": "=[{\"role\": \"user\", \"content\": \"{{ $json.prompt }}\"}]"
+            }
+          ]
+        }
+      },
+      "name": "Call Claude AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [850, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "2",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const startTime = $node['Build AI Prompt'].executeStartTime || Date.now();\nconst endTime = Date.now();\nconst processingTime = ((endTime - startTime) / 1000).toFixed(3);\n\nconst response = $input.first().json;\nconst aiContent = response.content[0].text;\nconst parsed = JSON.parse(aiContent);\n\nconst billData = $node['Build AI Prompt'].json;\n\nreturn [{\n  json: {\n    slug: `${billData.bill_slug}-risk-${Date.now()}`,\n    assessable_type: 'App\\\\Models\\\\Bill',\n    assessable_id: billData.bill_id,\n    parliament_number: 13,\n    assessment_type: 'bill_risk',\n    risk_level: parsed.risk_level,\n    summary: parsed.summary,\n    risk_factors: JSON.stringify(parsed.risk_factors),\n    key_findings: JSON.stringify(parsed.key_findings),\n    affected_dimensions: JSON.stringify(parsed.affected_dimensions),\n    evidence_citations: JSON.stringify(parsed.evidence_citations),\n    recommendations: JSON.stringify(parsed.recommendations),\n    ai_model: $env.AI_MODEL,\n    prompt_tokens: response.usage.input_tokens,\n    completion_tokens: response.usage.output_tokens,\n    processing_time_seconds: processingTime,\n    visibility: parsed.risk_level === 'critical' || parsed.risk_level === 'high' ? 'analyst' : 'public',\n    status: 'completed',\n    version: '1.0',\n    assessed_at: new Date().toISOString(),\n    created_at: new Date().toISOString(),\n    updated_at: new Date().toISOString()\n  }\n}];"
+      },
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "ai_assessments",
+        "columns": "slug,assessable_type,assessable_id,parliament_number,assessment_type,risk_level,summary,risk_factors,key_findings,affected_dimensions,evidence_citations,recommendations,ai_model,prompt_tokens,completion_tokens,processing_time_seconds,visibility,status,version,assessed_at,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Save Assessment",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.risk_level }}",
+              "operation": "equals",
+              "value2": "critical"
+            }
+          ]
+        }
+      },
+      "name": "Check If Critical",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_CRITICAL_ALERT }}",
+        "options": {},
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "alert_type",
+              "value": "risk_assessment"
+            },
+            {
+              "name": "severity",
+              "value": "critical"
+            },
+            {
+              "name": "title",
+              "value": "Critical Risk: {{ $node['Build AI Prompt'].json.bill_title }}"
+            },
+            {
+              "name": "summary",
+              "value": "={{ $json.summary }}"
+            }
+          ]
+        }
+      },
+      "name": "Trigger Critical Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1650, 200]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "security_events",
+        "columns": "event_type,severity,source,description,workflow_name,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Log Event",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1650, 400],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{"node": "Get Bill Data", "type": "main", "index": 0}]]
+    },
+    "Get Bill Data": {
+      "main": [[{"node": "Build AI Prompt", "type": "main", "index": 0}]]
+    },
+    "Build AI Prompt": {
+      "main": [[{"node": "Call Claude AI", "type": "main", "index": 0}]]
+    },
+    "Call Claude AI": {
+      "main": [[{"node": "Parse AI Response", "type": "main", "index": 0}]]
+    },
+    "Parse AI Response": {
+      "main": [[{"node": "Save Assessment", "type": "main", "index": 0}]]
+    },
+    "Save Assessment": {
+      "main": [[{"node": "Check If Critical", "type": "main", "index": 0}]]
+    },
+    "Check If Critical": {
+      "main": [
+        [{"node": "Trigger Critical Alert", "type": "main", "index": 0}],
+        [{"node": "Log Event", "type": "main", "index": 0}]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

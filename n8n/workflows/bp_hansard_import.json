@@ -1,0 +1,139 @@
+{
+  "name": "bp_hansard_import",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Schedule Daily 6AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, slug, sitting_date FROM hansard_entries WHERE parliament_number = 13 AND sitting_date >= DATE_SUB(NOW(), INTERVAL 7 DAY) ORDER BY sitting_date DESC LIMIT 50",
+        "options": {}
+      },
+      "name": "Get Recent Hansard IDs",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [450, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "http://www.parliament.go.ke/the-national-assembly/house-business/hansard",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Scrape Parliament Site",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const existingIds = $input.first().json.map(e => e.slug);\nconst scrapedData = $input.item(1).json;\n\nconst newEntries = [];\nfor (const item of scrapedData.entries || []) {\n  if (!existingIds.includes(item.slug)) {\n    newEntries.push({\n      slug: item.slug,\n      title: item.title,\n      sitting_date: item.date,\n      parliament_number: 13,\n      house: 'national_assembly',\n      entry_type: item.type || 'debate',\n      speaker_name: item.speaker,\n      content: item.content,\n      source_url: item.url,\n      external_id: item.external_id,\n      created_at: new Date().toISOString(),\n      updated_at: new Date().toISOString()\n    });\n  }\n}\n\nreturn newEntries.map(entry => ({ json: entry }));"
+      },
+      "name": "Filter New Entries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "hansard_entries",
+        "columns": "slug,title,sitting_date,parliament_number,house,entry_type,speaker_name,content,source_url,external_id,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Insert New Hansard",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1050, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.N8N_WEBHOOK_HANSARD_SUMMARIZE }}",
+        "options": {
+          "timeout": 5000
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "entry_id",
+              "value": "={{ $json.id }}"
+            }
+          ]
+        }
+      },
+      "name": "Trigger AI Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "security_events",
+        "columns": "event_type,severity,source,description,context,workflow_name,created_at,updated_at",
+        "options": {}
+      },
+      "name": "Log Success",
+      "type": "n8n-nodes-base.mysql",
+      "typeVersion": 2,
+      "position": [1450, 300],
+      "credentials": {
+        "mysql": {
+          "id": "1",
+          "name": "BungePulse MySQL"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Daily 6AM": {
+      "main": [[{"node": "Get Recent Hansard IDs", "type": "main", "index": 0}]]
+    },
+    "Get Recent Hansard IDs": {
+      "main": [[{"node": "Scrape Parliament Site", "type": "main", "index": 0}]]
+    },
+    "Scrape Parliament Site": {
+      "main": [[{"node": "Filter New Entries", "type": "main", "index": 0}]]
+    },
+    "Filter New Entries": {
+      "main": [[{"node": "Insert New Hansard", "type": "main", "index": 0}]]
+    },
+    "Insert New Hansard": {
+      "main": [[{"node": "Trigger AI Summary", "type": "main", "index": 0}]]
+    },
+    "Trigger AI Summary": {
+      "main": [[{"node": "Log Success", "type": "main", "index": 0}]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
